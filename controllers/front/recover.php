@@ -19,29 +19,14 @@ class SenderAutomatedEmailsRecoverModuleFrontController extends ModuleFrontContr
      */
     public function display()
     {
-        if (!Configuration::get('SPM_IS_MODULE_ACTIVE')
-            || !Tools::getIsset('hash')) {
-            Tools::redirect($this->context->link->getPageLink('index'));
-            $this->module->logDebug('Recover validation failed.');
-            return;
+        if (Configuration::get('SPM_IS_MODULE_ACTIVE') && Configuration::get('SPM_ALLOW_TRACK_CARTS')) {
+            $cart = SenderCartRecovery::resolve(Tools::getValue('hash'), $this->context, time());
+            if ($cart) {
+                $this->context->cart = $cart;
+                $this->context->cookie->id_cart = $cart->id;
+                $this->context->cookie->write();
+            }
         }
-        
-        // Here we retrieve the cart from Sender
-        $cart = $this->module->senderApiClient()->cartGet(Tools::getValue('hash', 'NULL'));
-
-        $this->module->logDebug('Cart get by hash: ' . Tools::getValue('hash', 'NULL'));
-        $this->module->logDebug('Cart data: ' . json_encode($cart));
-
-        if (!isset($cart->cart_id)) {
-            Tools::redirect($this->context->link->getPageLink('index'));
-            return;
-        }
-
-        // Assign cart for the user
-        $this->context->cart = new Cart($cart->cart_id);
-        $this->context->cookie->id_cart = $cart->cart_id;
-
-        // Redirect
         Tools::redirect($this->context->link->getPageLink('index'));
     }
 }

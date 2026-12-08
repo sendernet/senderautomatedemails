@@ -45,7 +45,7 @@
                         </tr>
                         <tr>
                             <td>
-                                <button style="display: inline" id="swToggleCartTrack"
+                                <button style="display: inline" id="swToggleCartTrack" aria-pressed="{if $allowCartTrack}true{else}false{/if}"
                                         class="btn btn-lg {if not $allowCartTrack}btn-sender{else}btn-danger__sender{/if}">
                                     {if not $allowCartTrack}
                                         {l s='Enable' mod='senderautomatedemails'}

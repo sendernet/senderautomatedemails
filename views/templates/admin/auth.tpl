@@ -39,7 +39,8 @@
 			<div class="col-xs-12" style="padding: 10px;">
 				<form action="{$link->getAdminLink('AdminSenderAutomatedEmails')|escape:'htmlall':'UTF-8'}"
 					  method="post">
-					<label for="apiKey">Api access token:</label>
+					<input type="hidden" name="senderToken" value="{$senderToken|escape:'htmlall':'UTF-8'}">
+                    <label for="apiKey">Api access token:</label>
 					<input type="text" id="apiKey" name="apiKey" placeholder="{l s='Paste here the copied Api token' mod='senderautomatedemails'}"><br><br>
 					<input type="submit" value="{l s='Authenticate' mod='senderautomatedemails'}"
 						   name="actionApiKey" class="btn btn-lg btn-sender" style="color: #fff;"

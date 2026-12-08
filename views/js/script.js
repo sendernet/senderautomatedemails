@@ -13,344 +13,116 @@
     'use strict';
     jQuery(document).ready(function() {
 
-        function compareVersions(v1, v2) {
-            // Split the version numbers into components
-            const v1_parts = v1.split('.');
-            const v2_parts = v2.split('.');
-          
-            // Compare the major version number
-            if (parseInt(v1_parts[0]) > parseInt(v2_parts[0])) {
-              return 1;
-            } else if (parseInt(v1_parts[0]) < parseInt(v2_parts[0])) {
-              return -1;
-            }
-          
-            // Compare the minor version number
-            if (parseInt(v1_parts[1]) > parseInt(v2_parts[1])) {
-              return 1;
-            } else if (parseInt(v1_parts[1]) < parseInt(v2_parts[1])) {
-              return -1;
-            }
-          
-            // Compare the patch version number
-            if (parseInt(v1_parts[2]) > parseInt(v2_parts[2])) {
-              return 1;
-            } else if (parseInt(v1_parts[2]) < parseInt(v2_parts[2])) {
-              return -1;
-            }
-          
-            // The version numbers are equal
-            return 0;
+        var card = $('.sender-prestashop-card');
+        var settingsError = $('#sender-settings-error');
+
+        function saveSettings(data, onSuccess) {
+            data.senderToken = card.attr('data-settings-token');
+            settingsError.hide();
+            var request = $.post(card.attr('data-settings-url'), data, null, 'json').then(function(response) {
+                if (response && response.success === true) {
+                    return response;
+                }
+                return $.Deferred().reject().promise();
+            });
+            request.done(onSuccess).fail(function(xhr) {
+                if (data.senderAction === 'syncList') return;
+                var message = xhr && (xhr.status === 401 || xhr.status === 403)
+                    ? 'Settings access was denied. Sign in again or check your permissions.'
+                    : 'The save was not confirmed. Retry or reload the settings.';
+                settingsError.text(message).show();
+            });
+            return request;
         }
 
-        function extractVersion(str) {
-            return str?.match(/(\d+)\.(\d+)\.(\d+)/)?.[0];
+        function releaseVersion(tag) {
+            var match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(tag).trim());
+            return match ? match.slice(1).map(Number) : null;
         }
 
-        // check for updates
-        jQuery.ajax({
-            url: "https://api.github.com/repos/sendernet/senderprestashop/commits?path=senderautomatedemails.zip&per_page=1",
-            success: (response) => {
-                var version = extractVersion(response[0]?.commit?.message);
-                var installedVersion = extractVersion(jQuery("#current-version").text());
-                
-                if(version && installedVersion && compareVersions(version, installedVersion) === 1) {
-                    jQuery("#update-link").attr("title", `New version (v${version}) available.`).show("slow");
+        function newerRelease(latest, installed) {
+            for (var i = 0; i < latest.length; i++) {
+                if (latest[i] !== installed[i]) {
+                    return latest[i] > installed[i];
                 }
+            }
+            return false;
+        }
+
+        $.getJSON('https://api.github.com/repos/sendernet/senderautomatedemails/releases/latest', function(release) {
+            var latest = releaseVersion(release.tag_name);
+            var installed = releaseVersion($('#current-version').text());
+            if (!release.draft && !release.prerelease && latest && installed && newerRelease(latest, installed)) {
+                $('#update-link').attr({
+                    title: 'New version (' + release.tag_name + ') available.',
+                    href: 'https://github.com/sendernet/senderautomatedemails/releases/tag/' + encodeURIComponent(release.tag_name)
+                }).show();
             }
         });
 
-        jQuery('#swToggleNewSignups').on('click', function(event) {
-
-            var newSignupButton = jQuery('#swToggleNewSignups');
-            var statusTitle     = jQuery('#swToggleNewSignupsTitle');
-            var selectContainer = jQuery('#swNewSignupListContainer');
-
-            newSignupButton.text('Saving...');
-            newSignupButton.attr('disabled', true);
-
-            jQuery.post(listsAjaxurl, { action: 'saveALlowNewSignups' }, function(response) {
-                if (!response.result) {
-
-                    statusTitle
-                        .text('disabled')
-                        .css('color', 'red');
-
-                    newSignupButton
-                        .text('Enable')
-                        .removeClass('btn-danger')
-                        .addClass('btn-success');
-
-                    selectContainer.fadeOut();
-
-                } else {
-
-                    statusTitle
-                        .text('enabled')
-                        .css('color', 'green');
-
-                    newSignupButton
-                        .text('Disable')
-                        .removeClass('btn-success')
-                        .addClass('btn-danger');
-
-                    selectContainer.fadeIn();
-                }
-
-                newSignupButton.removeAttr('disabled');
-
-            });
-
-        });
-
-        jQuery('#swToggleCartTrack').on('click', function(event) {
-
-            jQuery('#swToggleCartTrack').text('Saving...');
-            jQuery('#swToggleCartTrack').attr('disabled', true);
-            jQuery.post(cartsAjaxurl, { action: 'saveAllowCartTracking' }, function(response) {
-                var proceed = response;
-
-                if (!proceed.result) {
-                    jQuery('#swToggleCartTrackTitle').text('disabled');
-                    jQuery('#swToggleCartTrackTitle').css('color', 'red');
-                    jQuery('#swToggleCartTrack').text('Enable');
-                    jQuery('#swToggleCartTrack').removeClass('btn-danger__sender');
-                    jQuery('#swToggleCartTrack').addClass('btn-sender');
-                    jQuery('#swCustomerListSelect').attr('disabled', true);
-                    jQuery('#swGuestListSelect').attr('disabled', true);
-                } else {
-                    jQuery('#swToggleCartTrackTitle').text('enabled');
-                    jQuery('#swToggleCartTrackTitle').css('color', '#ff8d00');
-                    jQuery('#swToggleCartTrack').text('Disable');
-                    jQuery('#swToggleCartTrack').removeClass('btn-sender');
-                    jQuery('#swToggleCartTrack').addClass('btn-danger__sender');
-                    jQuery('#swCustomerListSelect').removeAttr('disabled');
-                    jQuery('#swGuestListSelect').removeAttr('disabled');
-                }
-
-                jQuery('#swToggleCartTrack').removeAttr('disabled');
-
-            });
-
-        });
-
-        jQuery('#swToggleWidget').on('click', function(event) {
-
-            jQuery('#swToggleWidget').text('Saving...');
-            jQuery('#swToggleWidget').attr('disabled', true);
-
-            jQuery.post(formsAjaxurl, { action: 'saveAllowForms' }, function(response) {
-                var proceed = response;
-
-                if (!proceed.result) {
-                    jQuery('#swToggleWidgetTitle').text('disabled');
-                    jQuery('#swToggleWidgetTitle').css('color', 'red');
-                    jQuery('#swToggleWidget').text('Enable');
-                    jQuery('#swToggleWidget').removeClass('btn-danger__sender');
-                    jQuery('#swToggleWidget').addClass('btn-sender');
-                    jQuery('#swFormsSelect').attr('disabled', true);
-                } else {
-                    jQuery('#swToggleWidgetTitle').text('enabled');
-                    jQuery('#swToggleWidgetTitle').css('color', '#ff8d00');
-                    jQuery('#swToggleWidget').text('Disable');
-                    jQuery('#swToggleWidget').removeClass('btn-sender');
-                    jQuery('#swToggleWidget').addClass('btn-danger__sender');
-                    jQuery('#swFormsSelect').removeAttr('disabled');
-                }
-
-                jQuery('#swToggleWidget').removeAttr('disabled');
-
-            });
-
-        });
-
-        jQuery('#swToggleGuestCartTracking').on('click', function (event) {
-
-            jQuery('#swToggleGuestCartTracking').text('Saving...');
-            jQuery('#swToggleGuestCartTracking').attr('disabled', true);
-
-            jQuery.post(cartsAjaxurl, {
-                action: 'saveAllowGuestCartTracking'
-            }, function (response) {
-                if (!response.result) {
-                    jQuery('#swToggleGuestCartTrackingTitle').text('disabled');
-                    jQuery('#swToggleGuestCartTrackingTitle').css('color', 'red');
-                    jQuery('#swToggleGuestCartTracking').text('Enable');
-                    jQuery('#swToggleGuestCartTracking').removeClass('btn-danger');
-                    jQuery('#swToggleGuestCartTracking').addClass('btn-success');
-                    jQuery('#guests_lists').fadeOut();
-                } else {
-                    jQuery('#swToggleGuestCartTrackingTitle').text('enabled');
-                    jQuery('#swToggleGuestCartTrackingTitle').css('color', '#ff8d00');
-                    jQuery('#swToggleGuestCartTracking').text('Disable');
-                    jQuery('#swToggleGuestCartTracking').removeClass('btn-success');
-                    jQuery('#swToggleGuestCartTracking').addClass('btn-danger');
-                    jQuery('#guests_lists').fadeIn();
-                }
-
-                jQuery('#swToggleGuestCartTracking').removeAttr('disabled');
-
-            });
-
-        });
-
-        jQuery('#swTogglePush').on('click', function(event) {
-            console.log(true)
-
-            jQuery('#swTogglePush').text('Saving...');
-            jQuery('#swTogglePush').attr('disabled', true);
-
-            jQuery.post(pushAjaxurl, { action: 'saveAllowPush' }, function(response) {
-                if (!response.result) {
-                    jQuery('#swTogglePushTitle').text('disabled');
-                    jQuery('#swTogglePushTitle').css('color', 'red');
-                    jQuery('#swTogglePush').text('Enable');
-                    jQuery('#swTogglePush').removeClass('btn-danger');
-                    jQuery('#swTogglePush').addClass('btn-success');
-                    $('#push_enabled').addClass('hidden');
-                    $('#push_disabled').removeClass('hidden');
-                } else {
-                    jQuery('#swTogglePushTitle').text('enabled');
-                    jQuery('#swTogglePushTitle').css('color', '#ff8d00');
-                    jQuery('#swTogglePush').text('Disable');
-                    jQuery('#swTogglePush').removeClass('btn-success');
-                    jQuery('#swTogglePush').addClass('btn-danger');
-                    $('#push_enabled').removeClass('hidden');
-                    $('#push_disabled').addClass('hidden');
-                }
-
-                jQuery('#swTogglePush').removeAttr('disabled');
-
-            });
-
-        });
-
-        jQuery('#swFormsSelect').on('change', function(event) {
-
-            jQuery.post(formsAjaxurl, {
-                action: 'saveFormId',
-                form_id: jQuery('#swFormsSelect').val()
-            }, function(response) {
-                if (!response.result) {
-                    console.log('save error');
-                } else {
-                    actionSaved($('#forms_tab').find('span'));
-                }
-
-            });
-
-        });
-
-        jQuery('#swGuestListSelect').on('change', function(event) {
-
-            jQuery('#swGuestListSelect').attr('disabled', true);
-
-            jQuery.post(listsAjaxurl, {
-                action: 'saveGuestListId',
-                list_id: jQuery('#swGuestListSelect').val(),
-                list_name: jQuery('#swGuestListSelect option:selected').attr("id")
-            }, function(response) {
-                if (!response.result) {
-                    console.log('save error');
-                } else {
-                    actionSaved($('#guest_list_tab').find('span'));
-                }
-
-                jQuery('#swGuestListSelect').removeAttr('disabled');
-
-            });
-
-        });
-
-        jQuery('.spm-customer-data-input').on('change', function(event) {
-            if($(this).is(':checked')) {
-                jQuery.post(dataAjaxurl, { action: 'addData', option_name: $(this).val() }, function(response) {
-                    console.log(response);
+        function bindToggle(id, action, dependentSelects) {
+            var button = $('#' + id);
+            button.on('click', function() {
+                var label = button.text().trim();
+                var desired = button.attr('aria-pressed') !== 'true';
+                button.prop('disabled', true).text('Saving...');
+                saveSettings({ senderAction: action, enabled: desired ? '1' : '0' }, function(response) {
+                    var enabled = response.result;
+                    button.attr('aria-pressed', String(enabled)).text(enabled ? 'Disable' : 'Enable')
+                        .toggleClass('btn-danger__sender', enabled).toggleClass('btn-sender', !enabled);
+                    $('#' + id + 'Title').text(enabled ? 'enabled' : 'disabled').css('color', enabled ? '#ff8d00' : 'red');
+                    $(dependentSelects).prop('disabled', !enabled);
+                }).fail(function() {
+                    button.text(label);
+                }).always(function() {
+                    button.prop('disabled', false);
                 });
-            }else{
-                jQuery.post(dataAjaxurl, { action: 'removeData', option_name: $(this).val() }, function(response) {
-                    console.log(response);
-                });
-            }
-        });
-
-        jQuery('.spm-customer-data-input').each(function () {
-            let elm = $(this);
-            jQuery.post(dataAjaxurl, {action: 'getIfEnabled', option_name: $(this).val()}, function (response) {
-                if (response == 1) {
-                    elm.prop('checked', true);
-                }
             });
-        });
+        }
 
-        jQuery('#swPartnerOffers').on('change', function(event) {
-            jQuery.post(dataAjaxurl, {
-                action: 'savePartnerOffers',
-                field_id: jQuery('#swPartnerOffers').val(),
-                field_name: jQuery('#swPartnerOffers option:selected').attr("id")
-            }, function(response) {
-                if (!response.result) {
-                    console.log('save error');
-                } else {
-                    console.log('save success');
-                }
-            });
-        });
+        bindToggle('swToggleCartTrack', 'saveAllowCartTracking', '#swCustomerListSelect, #swGuestListSelect');
+        bindToggle('swToggleWidget', 'saveAllowForms', '#swFormsSelect');
 
-        jQuery(".sender-custom-field").each((i, el) => {
-            jQuery(el).on("change", function (event) {
-                var fieldName = event.target.name;
-                jQuery.post(
-                    dataAjaxurl,
-                    {
-                        action: `${fieldName}Field`,
-                        field_id: event.target.value
-                    },
-                    function (response) {
-                        if (!response.result) {
-                            console.log("save error");
-                        } else {
-                            actionSaved($(`#${fieldName}_tab`).find("span"));
-                        }
+        function bindSelect(selector, action, field, feedback, toggle) {
+            $(selector).each(function() {
+                var select = $(this);
+                var confirmed = select.val();
+                select.on('change', function() {
+                    var value = select.val();
+                    var data = { senderAction: action || select.attr('name') + 'Field' };
+                    data[field] = value;
+                    if (field === 'list_id') {
+                        data.list_name = select.find('option:selected').attr('id') || '';
                     }
-                );
+                    select.prop('disabled', true);
+                    saveSettings(data, function() {
+                        confirmed = value;
+                        if (feedback !== false) {
+                            actionSaved($(feedback || '#' + select.attr('name') + '_tab').find('span'));
+                        }
+                    }).fail(function() {
+                        select.val(confirmed);
+                    }).always(function() {
+                        select.prop('disabled', !!toggle && $(toggle).attr('aria-pressed') !== 'true');
+                    });
+                });
             });
-        });
+        }
 
-        jQuery('#swCustomerListSelect').on('change', function(event) {
-            var hello = $('#swCustomerListSelect option:selected').attr("id");
-            console.log(hello);
+        bindSelect('#swFormsSelect', 'saveFormId', 'form_id', '#forms_tab', '#swToggleWidget');
+        bindSelect('#swGuestListSelect', 'saveGuestListId', 'list_id', '#guest_list_tab', '#swToggleCartTrack');
+        bindSelect('#swCustomerListSelect', 'saveCustomerListId', 'list_id', '#customer_list_tab', '#swToggleCartTrack');
+        bindSelect('#swPartnerOffers', 'savePartnerOffers', 'field_id', '#partner_offers_tab');
+        bindSelect('.sender-custom-field', null, 'field_id');
+        bindSelect('#swExportClientToList', 'exportList', 'list_id', false);
 
-            jQuery('#swCustomerListSelect').attr('disabled', true);
-
-            jQuery.post(listsAjaxurl, {
-                action: 'saveCustomerListId',
-                list_id: jQuery('#swCustomerListSelect').val(),
-                list_name: jQuery('#swCustomerListSelect option:selected').attr("id")
-            }, function(response) {
-                if (!response.result) {
-                    console.log('save error');
-                } else {
-                    actionSaved($('#customer_list_tab').find('span'));
-                }
-
-                jQuery('#swCustomerListSelect').removeAttr('disabled');
-
-            });
-
-        });
-
-        jQuery('#swExportClientToList').on('change', function(event) {
-            jQuery.post(syncListAjaxUrl, {
-                action: 'exportList',
-                list_id: jQuery('#swExportClientToList').val(),
-            }, function(response) {
-                if (!response.result) {
-                    console.log('Export list not saved');
-                } else {
-                    console.log('Export list saved');
-                }
-            });
+        $('.spm-customer-data-input').on('change', function() {
+            var checkbox = $(this);
+            var desired = checkbox.prop('checked');
+            checkbox.prop('disabled', true);
+            saveSettings({ senderAction: desired ? 'addData' : 'removeData', option_name: checkbox.val() }, $.noop)
+                .fail(function() { checkbox.prop('checked', !desired); })
+                .always(function() { checkbox.prop('disabled', false); });
         });
 
         /**
@@ -370,63 +142,31 @@
 
         } else {}
 
-        jQuery('#syncList').click(function (){
-            const buttonElm = jQuery('#syncList');
-            buttonElm.html('Working on it');
-            buttonElm.attr('disabled', true);
-            jQuery('#responseMessage').hide();
-            jQuery('#syncError').hide();
-
-            jQuery.get(syncListAjaxUrl, {
-                action: 'syncList',
-            }, function(response) {
-                try {
-                    const proceed = typeof response === 'string' ? JSON.parse(response) : response;
-
-                    if (!proceed.result || proceed.result.success === false) {
-                        const errorMsg = proceed.result?.message || proceed.message || proceed.error || 'Something went wrong, please try again.';
-                        buttonElm.html('Synchronize this list with Sender.net');
-                        jQuery('#syncError').show().html(errorMsg);
-                    } else {
-                        jQuery('#syncError').hide();
-                        buttonElm.addClass('btn_sender_success');
-                        buttonElm.html('Synchronized');
-
-                        if (proceed.result.time) {
-                            jQuery('#syncDate').html(proceed.result.time);
-                        }
-
-                        const responseMessage = proceed.result.message || 'Sync completed.';
-                        jQuery('#responseMessage')
-                            .stop(true, true)
-                            .removeClass('alert-danger')
-                            .addClass('alert alert-success')
-                            .html(responseMessage)
-                            .fadeIn('fast');
-
-                        setTimeout(function () {
-                            jQuery('#responseMessage').fadeOut('slow');
-                        }, 15000);
-
-                        setTimeout(function () {
-                            buttonElm.removeClass('btn_sender_success').html('Synchronize this list with Sender.net');
-                        }, 5000);
+        $('#syncList').click(function() {
+            var button = $(this);
+            var originalLabel = button.text().trim();
+            var unknownResult = 'The shop did not confirm the export result. It may still be running. A manual retry starts the entire export from the beginning and can resubmit previously sent data.';
+            button.prop('disabled', true).text('Exporting customers, products and orders…');
+            $('#responseMessage, #syncError').hide();
+            saveSettings({senderAction: 'syncList'}, function(response) {
+                var result = response.result;
+                if (!result || result.success !== true) {
+                    var message = result && result.message || unknownResult;
+                    if (result && result.stage && result.totals) {
+                        message += ' Confirmed in this export: customers ' + result.totals.customers
+                            + ', products ' + result.totals.products + ', orders ' + result.totals.orders + '.';
                     }
-                } catch (e) {
-                    buttonElm.html('Synchronize this list with Sender.net');
-                    jQuery('#syncError').show().html('Unexpected error: ' + e.message);
+                    $('#syncError').text(message).show();
+                    return;
                 }
-            })
-                .fail((jqXHR) => {
-                    let errorMsg = 'Something went wrong, please try again.';
-                    try {
-                        const json = JSON.parse(jqXHR.responseText);
-                        errorMsg = json.message || json.error || errorMsg;
-                    } catch (_) {}
-                    buttonElm.html('Synchronize this list with Sender.net');
-                    jQuery('#syncError').show().html(errorMsg);
-                })
-                .always(() => buttonElm.attr('disabled', false));
+                if (result.time) $('#syncDate').text(result.time);
+                $('#responseMessage').text(result.message || 'Export complete.').show();
+            }).fail(function(xhr) {
+                var denied = xhr && (xhr.status === 401 || xhr.status === 403);
+                $('#syncError').text(denied ? 'Export access was denied. Sign in again or check your permissions.' : unknownResult).show();
+            }).always(function() {
+                button.text(originalLabel).prop('disabled', false);
+            });
         });
 
         function actionSaved(element){

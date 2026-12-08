@@ -43,7 +43,7 @@
             </div>
             <div class="panel-body">
                 <div class="spm-details-settings">
-                    <button id="swToggleWidget"
+                    <button id="swToggleWidget" aria-pressed="{if $allowForms}true{else}false{/if}"
                             class="btn btn-lg {if not $allowForms}btn-sender{else}btn-danger__sender{/if}">
                         {if not $allowForms}
                             {l s='Enable' mod='senderautomatedemails'}

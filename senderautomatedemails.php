@@ -17,6 +17,8 @@ if (!defined('_PS_VERSION_')) {
 
 require_once 'lib/Sender/SenderApiClient.php';
 require_once 'lib/Sender/SenderExport.php';
+require_once __DIR__ . '/classes/SenderCartRecovery.php';
+require_once __DIR__ . '/classes/SenderShopExport.php';
 require_once(_PS_CONFIG_DIR_ . "/config.inc.php");
 
 class SenderAutomatedEmails extends Module
@@ -77,7 +79,7 @@ class SenderAutomatedEmails extends Module
     {
         $this->name = 'senderautomatedemails';
         $this->tab = 'emailing';
-        $this->version = '3.8.1';
+        $this->version = '3.8.2';
         $this->author = 'Sender.net';
         $this->author_uri = 'https://www.sender.net/';
         $this->need_instance = 0;
@@ -116,10 +118,6 @@ class SenderAutomatedEmails extends Module
                 if (!Configuration::updateValue($defaultSettingKey, $defaultSettingValue)) {
                     return false;
                 }
-            }
-
-            if (!Configuration::get('SPM_SENDERAPP_MODULE_TOKEN')) {
-                Configuration::updateValue('SPM_SENDERAPP_MODULE_TOKEN', Tools::passwdGen(32));
             }
         }
 
@@ -491,42 +489,74 @@ class SenderAutomatedEmails extends Module
      */
     public function hookActionOrderHistoryAddAfter($context)
     {
-        if(!Configuration::get('SPM_ALLOW_TRACK_CARTS')) {
-            return;
-        }
-
         try {
-            $order_id = isset($context["order_history"]->id_order) ? $context["order_history"]->id_order : null;
-
-            if(!$order_id) {
-                $this->logDebug("No order_id");
+            $history = $context['order_history'] ?? null;
+            if (empty($history->id_order) || empty($history->id_order_state)) {
+                return;
+            }
+            $order = new Order((int) $history->id_order);
+            if (!Validate::isLoadedObject($order) || !$this->tracksOrder($order)) {
                 return;
             }
 
-            $order = new Order($order_id);
-
-            if(!$order) {
-                $this->logDebug("Order not found $order_id");
+            $state = new OrderState((int) $history->id_order_state);
+            if (!Validate::isLoadedObject($state)) {
                 return;
             }
-
-            $cartStatus = $order->hasBeenShipped()
-                ? self::ORDER_SHIPPED
-                : ($order->hasBeenPaid() ? self::ORDER_PAID : self::ORDER_UNPAID);
-
-            $data = [
-                'resource_key' => Configuration::get('SPM_SENDERAPP_RESOURCE_KEY_CLIENT'),
-                'order_id' => (string)$order_id,
-                'cart_status' => $cartStatus
-            ];
-
-            $res = $this->senderApiClient()->cartUpdateStatus($data, $order->id_cart);
-
-            $this->logDebug("CART_STATUS_UPDATE: " . json_encode(["data" => $data, "response" => $res]));
-
+            // Use persisted history, including custom paid states. Ignore a delayed
+            // callback once a newer history entry has superseded it.
+            $db = Db::getInstance();
+            $historyTable = _DB_PREFIX_ . 'order_history';
+            $orderId = (int) $order->id;
+            $progress = $db->getRow("SELECT MAX(h.id_order_history) AS latest,
+                    MIN(CASE WHEN s.paid = 1 THEN h.id_order_history END) AS first_paid,
+                    MIN(CASE WHEN s.shipped = 1 THEN h.id_order_history END) AS first_shipped
+                FROM $historyTable h JOIN " . _DB_PREFIX_ . "order_state s ON s.id_order_state = h.id_order_state
+                WHERE h.id_order = $orderId", false);
+            if (!$progress || (int) $progress['latest'] !== (int) $history->id) {
+                return;
+            }
+            $client = $this->orderClient($order);
+            $firstPayment = (int) $progress['first_paid'] === (int) $history->id;
+            if ($firstPayment || ($state->paid && !$progress['first_shipped'])) {
+                // A plain paid status would suppress Sender's purchase conversion.
+                // While unshipped, a repeated conversion is acknowledged by the API.
+                $this->convertPaidOrder($order, $client);
+            }
+            if ($state->shipped || (!$progress['first_paid'] && !$progress['first_shipped'])) {
+                $data = [
+                    'resource_key' => $this->orderSetting('SPM_SENDERAPP_RESOURCE_KEY_CLIENT', $order),
+                    'order_id' => (string) $order->id,
+                    'cart_status' => $state->shipped ? self::ORDER_SHIPPED : self::ORDER_UNPAID,
+                ];
+                $storeId = $this->orderSetting('SPM_SENDERAPP_STORE_ID', $order);
+                if ($storeId) {
+                    $data['store_id'] = (string) $storeId;
+                }
+                $client->cartUpdateStatus($data, $order->id_cart);
+            }
         } catch (Exception $e) {
             $this->logDebug($e->getMessage());
         }
+    }
+
+    private function orderSetting($name, $order)
+    {
+        return Configuration::get($name, null, (int) $order->id_shop_group, (int) $order->id_shop);
+    }
+
+    private function tracksOrder($order)
+    {
+        return $this->orderSetting('SPM_IS_MODULE_ACTIVE', $order)
+            && $this->orderSetting('SPM_ALLOW_TRACK_CARTS', $order);
+    }
+
+    private function orderClient($order)
+    {
+        if ((int) $this->context->shop->id === (int) $order->id_shop) {
+            return $this->senderApiClient();
+        }
+        return new SenderApiClient($this->orderSetting('SPM_API_KEY', $order));
     }
 
     /**
@@ -563,10 +593,9 @@ class SenderAutomatedEmails extends Module
         $data = array(
             "email" => $this->context->cookie->__get('email') ? $this->context->cookie->__get('email') : '',
             "external_id" => $cartHash,
-            "url" => _PS_BASE_URL_ . __PS_BASE_URI__
-                . 'index.php?fc=module&module='
-                . $this->name
-                . "&controller=recover&hash={$cartHash}",
+            "url" => $this->context->link->getModuleLink($this->name, 'recover', [
+                'hash' => SenderCartRecovery::issue($cart, time()),
+            ], null, null, (int) $cart->id_shop),
             "currency" => $this->context->currency->iso_code,
             "order_total" => isset($cart->total_paid_tax_incl) ?
                 $cart->total_paid_tax_incl : (string)$cart->getOrderTotal(),
@@ -632,13 +661,6 @@ class SenderAutomatedEmails extends Module
                 return;
             }
 
-            if ($this->context->cookie->__isset('sender-added-visitor')
-                && !empty($this->context->cookie->__get('sender-added-visitor'))
-                && $this->compareSenderDateTime($this->context->cookie->__get('sender-added-visitor'))
-            ) {
-                return;
-            }
-
             $visitorRegistration = [
                 'email' => (string)$customer->email,
                 'firstname' => (string)$customer->firstname,
@@ -659,19 +681,32 @@ class SenderAutomatedEmails extends Module
                 }
             }
 
-            $subscriber = $this->senderApiClient()->createSubscriber($visitorRegistration);
-            if (!$subscriber || empty($subscriber->id)){
+            $fields = $saveFields ? $this->getCustomFields($customer) : [];
+            $fingerprint = hash('sha256', serialize([$visitorRegistration, $fields]));
+            if ($this->context->cookie->__get('sender-visitor-fingerprint') === $fingerprint
+                && $this->compareSenderDateTime((int) $this->context->cookie->__get('sender-added-visitor'))) {
                 return;
             }
 
-            if ($saveFields) {
-                $customFields = $this->getCustomFields($customer);
-                if (!empty($customFields)) {
-                    $this->senderApiClient()->addFields($subscriber->id, $customFields);
-                }
+            $subscriber = $this->senderApiClient()->createSubscriber($visitorRegistration);
+            $subscriberId = $subscriber->subscriber_id ?? $subscriber->id ?? null;
+            if (empty($subscriberId)) {
+                return;
             }
 
-            $this->safeSetVisitorCookies($customer);
+            if ($fields) {
+                $this->senderApiClient()->addFields($subscriberId, $fields);
+            }
+
+            $now = time();
+            $this->context->cookie->__set('sender-visitor-fingerprint', $fingerprint);
+            $this->context->cookie->__set('sender-added-visitor', $now);
+            $this->context->cookie->__set('visitorData', json_encode([
+                'email' => $customer->email,
+                'resource_key' => $visitorRegistration['resource_key'],
+                'visitor_added_time' => $now,
+            ]));
+            $this->context->cookie->write();
 
         } catch (\Throwable $e) {
             PrestaShopLogger::addLog('[Sender][formVisitor] ' . $e->getMessage(), 3);
@@ -697,104 +732,98 @@ class SenderAutomatedEmails extends Module
      */
     public function hookDisplayOrderConfirmation($context)
     {
-        $this->logDebug(__FUNCTION__);
-        #First check if we should capture these details
-        if (!$this->isModuleActive()) {
-            return;
-        }
-
-        if (version_compare(_PS_VERSION_, '1.7.0.0', '>=')) {
-            $order = $context['order'];
-        } else {
-            $order = $context['objOrder'];
-        }
-
-        if (
-            !$order || !Configuration::get('SPM_ALLOW_TRACK_CARTS')
-            || !$this->getConnectedClient()
-        ) {
+        $order = $context['order'] ?? $context['objOrder'] ?? null;
+        if (!$order || !$this->tracksOrder($order) || !$this->getConnectedClient()
+            || (int) $this->context->customer->id !== (int) $order->id_customer
+            || !$order->hasBeenPaid() || $order->hasBeenShipped()) {
             return;
         }
 
         try {
-            #Subscriber status check
-            $subscriber = $this->senderApiClient()->isAlreadySubscriber(strtolower($this->context->customer->email));
-            if (!$subscriber) {
+            $data = $this->convertPaidOrder($order, $this->orderClient($order));
+            if (!$data) {
                 return;
             }
-
-            $orderDetails = [
-                'tax' => number_format(isset($order->total_paid_tax_incl) ? $order->total_paid_tax_incl - $order->total_paid_tax_excl : 0, 2),
-                'total' => number_format(isset($order->total_paid_tax_incl) ? $order->total_paid_tax_incl : 0, 2),
-                'discount' => number_format(isset($order->total_discounts) ? $order->total_discounts : 0, 2),
-                'subtotal' => number_format(isset($order->total_products) ? $order->total_products : 0, 2),
-                'order_date' => isset($order->date_add) ? date('d/m/Y', strtotime($order->date_add)) : null,
-            ];
-
-            $billingAddress = new Address((int)(isset($order->id_address_invoice) ? $order->id_address_invoice : 0));
-            $billing = [
-                'zip' => isset($billingAddress->postcode) ? $billingAddress->postcode : '',
-                'city' => isset($billingAddress->city) ? $billingAddress->city : '',
-                'state' => isset($billingAddress->state) ? $billingAddress->state : '',
-                'address' => (isset($billingAddress->address1) ? $billingAddress->address1 : '') . ' ' .
-                    (isset($billingAddress->address2) ? $billingAddress->address2 : ''),
-                'country' => isset($billingAddress->country) ? $billingAddress->country : '',
-                'last_name' => isset($billingAddress->lastname) ? $billingAddress->lastname : '',
-                'first_name' => isset($billingAddress->firstname) ? $billingAddress->firstname : '',
-            ];
-
-            $shippingAddress = new Address((int)(isset($order->id_address_delivery) ? $order->id_address_delivery : 0));
-            $shipping = [
-                'zip' => isset($shippingAddress->postcode) ? $shippingAddress->postcode : '',
-                'city' => isset($shippingAddress->city) ? $shippingAddress->city : '',
-                'state' => isset($shippingAddress->state) ? $shippingAddress->state : '',
-                'address' => (isset($shippingAddress->address1) ? $shippingAddress->address1 : '') . ' ' .
-                    (isset($shippingAddress->address2) ? $shippingAddress->address2 : ''),
-                'country' => isset($shippingAddress->country) ? $shippingAddress->country : '',
-                'last_name' => isset($shippingAddress->lastname) ? $shippingAddress->lastname : '',
-                'first_name' => isset($shippingAddress->firstname) ? $shippingAddress->firstname : '',
-                'payment_method' => isset($order->payment) ? $order->payment : '',
-                'shipping_charge' => number_format(isset($order->total_shipping) ? $order->total_shipping : 0, 2),
-            ];
-
-
-            $dataConvert = [
-                'resource_key' => Configuration::get('SPM_SENDERAPP_RESOURCE_KEY_CLIENT'),
-                'email' => strtolower($this->context->customer->email),
-                'firstname' => $this->context->customer->firstname,
-                'lastname' => $this->context->customer->lastname,
-                'order_details' => $orderDetails,
-                'shipping' => $shipping,
-                'billing' => $billing,
-                'order_id' => (string)$order->id,
-                'phone' => !empty($billingAddress->phone_mobile) ? $billingAddress->phone_mobile : $billingAddress->phone,
-            ];
-
-            $list = Configuration::get('SPM_CUSTOMERS_LIST_ID');
-            if ($list) {
-                $dataConvert['list_id'] = $list;
-            }
-
-            $cartID = isset($idCart) ? $idCart : $order->id_cart;
-            $dataConvert['store_id'] = Configuration::get('SPM_SENDERAPP_STORE_ID');
-
-            $cartTracked = $this->senderApiClient()->cartConvert($dataConvert, $cartID);
-
-            $this->logDebug("CONVERT_RES: " . json_encode($cartTracked));
-
-            $cartTrackableData = $dataConvert;
-            $cartTrackableData['external_id'] = $cartID;
-
-            $options = [
+            $data['external_id'] = $order->id_cart;
+            $this->context->smarty->assign([
                 'cartState' => self::CART_STATE_CONFIRMED,
-                'cartTrackableData' => $cartTrackableData
-            ];
-            
-            $this->context->smarty->assign($options);
+                'cartTrackableData' => $data,
+            ]);
             return $this->context->smarty->fetch($this->views_url . '/templates/front/cart.tpl');
         } catch (Exception $e) {
-            $this->logDebug("FAILED_CONVERT: " . $e->getMessage());
+            $this->logDebug($e->getMessage());
         }
+    }
+
+    private function convertPaidOrder($order, $client)
+    {
+        $customer = new Customer((int) $order->id_customer);
+        if (!Validate::isLoadedObject($customer) || !$client->isAlreadySubscriber(strtolower($customer->email))) {
+            return;
+        }
+
+        $orderDetails = [
+            'tax' => number_format(isset($order->total_paid_tax_incl) ? $order->total_paid_tax_incl - $order->total_paid_tax_excl : 0, 2),
+            'total' => number_format(isset($order->total_paid_tax_incl) ? $order->total_paid_tax_incl : 0, 2),
+            'discount' => number_format(isset($order->total_discounts) ? $order->total_discounts : 0, 2),
+            'subtotal' => number_format(isset($order->total_products) ? $order->total_products : 0, 2),
+            'order_date' => isset($order->date_add) ? date('d/m/Y', strtotime($order->date_add)) : null,
+        ];
+
+        $billingAddress = new Address((int)(isset($order->id_address_invoice) ? $order->id_address_invoice : 0));
+        $billing = [
+            'zip' => isset($billingAddress->postcode) ? $billingAddress->postcode : '',
+            'city' => isset($billingAddress->city) ? $billingAddress->city : '',
+            'state' => isset($billingAddress->state) ? $billingAddress->state : '',
+            'address' => (isset($billingAddress->address1) ? $billingAddress->address1 : '') . ' ' .
+                (isset($billingAddress->address2) ? $billingAddress->address2 : ''),
+            'country' => isset($billingAddress->country) ? $billingAddress->country : '',
+            'last_name' => isset($billingAddress->lastname) ? $billingAddress->lastname : '',
+            'first_name' => isset($billingAddress->firstname) ? $billingAddress->firstname : '',
+        ];
+
+        $shippingAddress = new Address((int)(isset($order->id_address_delivery) ? $order->id_address_delivery : 0));
+        $shipping = [
+            'zip' => isset($shippingAddress->postcode) ? $shippingAddress->postcode : '',
+            'city' => isset($shippingAddress->city) ? $shippingAddress->city : '',
+            'state' => isset($shippingAddress->state) ? $shippingAddress->state : '',
+            'address' => (isset($shippingAddress->address1) ? $shippingAddress->address1 : '') . ' ' .
+                (isset($shippingAddress->address2) ? $shippingAddress->address2 : ''),
+            'country' => isset($shippingAddress->country) ? $shippingAddress->country : '',
+            'last_name' => isset($shippingAddress->lastname) ? $shippingAddress->lastname : '',
+            'first_name' => isset($shippingAddress->firstname) ? $shippingAddress->firstname : '',
+            'payment_method' => isset($order->payment) ? $order->payment : '',
+            'shipping_charge' => number_format(isset($order->total_shipping) ? $order->total_shipping : 0, 2),
+        ];
+
+
+        $dataConvert = [
+            'resource_key' => $this->orderSetting('SPM_SENDERAPP_RESOURCE_KEY_CLIENT', $order),
+            'email' => strtolower($customer->email),
+            'firstname' => $customer->firstname,
+            'lastname' => $customer->lastname,
+            'order_details' => $orderDetails,
+            'shipping' => $shipping,
+            'billing' => $billing,
+            'order_id' => (string)$order->id,
+            'phone' => !empty($billingAddress->phone_mobile) ? $billingAddress->phone_mobile : $billingAddress->phone,
+        ];
+
+        $list = $this->orderSetting('SPM_CUSTOMERS_LIST_ID', $order);
+        if ($list) {
+            $dataConvert['list_id'] = $list;
+        }
+
+        $cartID = $order->id_cart;
+        $dataConvert['store_id'] = $this->orderSetting('SPM_SENDERAPP_STORE_ID', $order);
+
+        $cartTracked = $client->cartConvert($dataConvert, $cartID);
+
+        $this->logDebug("CONVERT_RES: " . json_encode($cartTracked));
+        if (!isset($cartTracked->success) || $cartTracked->success !== true) {
+            return;
+        }
+        return $dataConvert;
     }
 
     /**
@@ -812,7 +841,7 @@ class SenderAutomatedEmails extends Module
 
         $customer = $context['object'];
 
-        return $this->hookactionCustomerAccountUpdate($customer);
+        return $this->hookActionCustomerAccountUpdate($customer);
     }
 
     /**
@@ -827,7 +856,9 @@ class SenderAutomatedEmails extends Module
         if (!$this->isModuleActive()) {
             return;
         }
-        //Validate if we should
+        if (is_array($customer)) {
+            $customer = $customer['customer'] ?? null;
+        }
         if (!Validate::isLoadedObject($customer)) {
             return;
         }
@@ -1008,390 +1039,8 @@ class SenderAutomatedEmails extends Module
      */
     public function exportDataToSender()
     {
-        try {
-            $results = [];
-
-            $results['customers'] = $this->syncCustomers();
-            $results['products'] = $this->syncProducts();
-            $results['orders'] = $this->syncOrders();
-
-            $success = true;
-            $totals = [];
-
-            foreach ($results as $type => $result) {
-                $success = $success && (!empty($result['success']) && $result['success']);
-                $totals[$type] = $result['total'] ?? 0;
-            }
-
-            return [
-                'success' => $success,
-                'message' => 'Export completed, customers, products, and orders have been synced with Sender.net.',
-                'totals' => $totals,
-            ];
-
-        } catch (PrestaShopDatabaseException $e) {
-            return [
-                'success' => false,
-                'message' => $e ? $e->getMessage() : 'Unexpected error',
-                'totals' => [
-                    'customers' => 0,
-                    'products' => 0,
-                    'orders' => 0,
-                ],
-            ];
-        } catch (\Throwable $e) {
-            return [
-                'success' => false,
-                'message' => 'Fatal error: ' . $e->getMessage(),
-                'totals' => [
-                    'customers' => 0,
-                    'products' => 0,
-                    'orders' => 0,
-                ],
-            ];
-        }
-    }
-
-    private function syncCustomers()
-    {
-        $customerTableName = _DB_PREFIX_ . "customer";
-        $genderTableName = _DB_PREFIX_ . "gender_lang";
-        $addressTableName = _DB_PREFIX_ . "address";
-        $countryTableName = _DB_PREFIX_ . "country";
-        $zoneTableName = _DB_PREFIX_ . "zone";
-        $languageTableName = _DB_PREFIX_ . "lang";
-        $limit = 200;
-
-        $exporter = new SenderExport(Configuration::get('SPM_API_KEY'));
-
-        $fields = ["email", "newsletter"];
-        $fieldsMap = [
-            'gender' => Configuration::get('SPM_CUSTOMER_FIELD_GENDER'),
-            'birthday' => Configuration::get('SPM_CUSTOMER_FIELD_BIRTHDAY'),
-            'language' => Configuration::get('SPM_CUSTOMER_FIELD_LANGUAGE'),
-            'country' => Configuration::get('SPM_CUSTOMER_FIELD_COUNTRY')
-        ];
-
-        if (Configuration::get('SPM_CUSTOMER_FIELD_FIRSTNAME')) {
-            $fields[] = 'firstname';
-        }
-        if (Configuration::get('SPM_CUSTOMER_FIELD_LASTNAME')) {
-            $fields[] = 'lastname';
-        }
-        if ($fieldsMap["gender"]) {
-            $fields[] = $genderTableName . '.name AS gender';
-        }
-        if ($fieldsMap["birthday"]) {
-            $fields[] = 'birthday';
-        }
-        if ($fieldsMap["country"]) {
-            $fields[] = $zoneTableName . '.name AS country';
-        }
-        if ($fieldsMap["language"]) {
-            $fields[] =  $languageTableName . '.name AS language';
-        }
-
-        $tagId = Configuration::get('SPM_SENDERAPP_SYNC_LIST_ID');
-        $lastId = 0;
-        $totalSynced = 0;
-        $lastResult = ['success' => true, 'message' => 'No customers to be exported'];
-
-        while (true) {
-            $sql = "SELECT C.id_customer as id," . implode(",", $fields) . " FROM " . $customerTableName . " C ";
-
-            if ($fieldsMap["gender"]) {
-                $langId = (int)Context::getContext()->language->id;
-
-                $sql .= "LEFT JOIN " . $genderTableName . "
-                    ON " . $genderTableName . ".id_gender = C.id_gender
-                    AND " . $genderTableName . ".id_lang = " . $langId . " ";
-            }
-
-            if ($fieldsMap["language"]) {
-                $sql .= "LEFT JOIN " . $languageTableName . " ON " . $languageTableName . ".id_lang = C.id_lang ";
-            }
-
-            if ($fieldsMap["country"]) {
-                $sql .= "LEFT JOIN " . $zoneTableName . " ON " . $zoneTableName . ".id_zone = (
-                        SELECT id_zone FROM " . $countryTableName . " 
-                        WHERE id_country = (
-                            SELECT id_country FROM " . $addressTableName . " 
-                            WHERE id_customer = C.id_customer AND active = 1 LIMIT 1
-                        ) LIMIT 1
-                    ) ";
-            }
-
-            $sql .= "WHERE C.id_customer > " . (int)$lastId . " 
-                 ORDER BY C.id_customer ASC 
-                 LIMIT " . (int)$limit;
-
-            $customers = Db::getInstance()->executeS($sql);
-
-            if (empty($customers)) {
-                break;
-            }
-
-            $customers = array_map(function ($row) {
-                $fixed = [];
-                foreach ($row as $k => $v) {
-                    $fixed[trim($k)] = $v;
-                }
-                return $fixed;
-            }, $customers);
-
-            array_walk($customers, function (&$customer) use ($fieldsMap, $tagId) {
-                $customer['fields'] = [];
-
-                foreach ($fieldsMap as $column => $id) {
-                    $id = (string) $id;
-                    if ($id === '' || $id === '0') continue;
-
-                    $val = $customer[$column] ?? null;
-
-                    if ($column === 'birthday' && ($val === '0000-00-00' || $val === '0000-00-00 00:00:00')) {
-                        $val = null;
-                    }
-
-                    $customer['fields'][$id] = $val;
-                    unset($customer[$column]);
-                }
-
-                if ($tagId) {
-                    $customer['tags'] = [$tagId];
-                }
-
-                $hasCart = $this->checkIfCustomerHasCart((int) $customer['id']);
-
-                if ($hasCart) {
-                    $customerListTag = Configuration::get('SPM_CUSTOMERS_LIST_ID');
-                    if ($customerListTag != $this->defaultSettings['SPM_CUSTOMERS_LIST_ID']) {
-                        $customer['tags'][] = $customerListTag;
-                    }
-                } else {
-                    $guestListTag = Configuration::get('SPM_GUEST_LIST_ID');
-                    if ($guestListTag != $this->defaultSettings['SPM_GUEST_LIST_ID']) {
-                        $customer['tags'][] = $guestListTag;
-                    }
-                }
-            });
-
-            $lastResult = $exporter->export(['customers' => $customers]);
-            $totalSynced += count($customers);
-
-            $lastCustomer = end($customers);
-            $lastId = isset($lastCustomer['id']) ? (int)$lastCustomer['id'] : $lastId;
-        }
-
-        return [
-            'success' => $lastResult['success'] ?? false,
-            'message' => $lastResult['message'] ?? 'Customer sync completed',
-            'total' => $totalSynced ?: 0
-        ];
-    }
-
-    private function checkIfCustomerHasCart($customerId)
-    {
-        $cartTable = _DB_PREFIX_ . 'cart';
-
-        $sql = "SELECT COUNT(*) FROM {$cartTable}
-            WHERE id_customer = " . (int)$customerId . "
-            AND date_add IS NOT NULL";
-
-        return (int)Db::getInstance()->getValue($sql) > 0;
-    }
-
-    private function syncProducts()
-    {
-        $limit = 100;
-        $offset = 0;
-        $totalExported = 0;
-        $lastResult = ['success' => true, 'message' => 'No products to export'];
-
-        $currency = null;
-
-        if (isset(Context::getContext()->currency) && Context::getContext()->currency instanceof Currency) {
-            $currency = Context::getContext()->currency->iso_code;
-        }
-
-        if (!$currency) {
-            $defaultCurrencyId = (int)Configuration::get('PS_CURRENCY_DEFAULT');
-            $currency = Currency::getIsoCodeById($defaultCurrencyId);
-        }
-
-        $langId = (int)Context::getContext()->language->id;
-        $sender = new SenderExport(Configuration::get('SPM_API_KEY'));
-
-        while (true) {
-            $sql = "
-            SELECT 
-                p.id_product,
-                p.price,
-                p.date_add,
-                p.date_upd,
-                p.active,
-                pl.name,
-                pl.description_short,
-                (
-                    SELECT SUM(sa.quantity)
-                    FROM "._DB_PREFIX_."stock_available sa
-                    WHERE sa.id_product = p.id_product
-                      AND sa.id_shop = ".(int)Context::getContext()->shop->id."
-                      AND (
-                          sa.id_product_attribute != 0
-                          OR NOT EXISTS (
-                              SELECT 1 FROM "._DB_PREFIX_."product_attribute pa
-                              WHERE pa.id_product = p.id_product
-                          )
-                      )
-                ) AS total_quantity,
-                i.id_image,
-                cl.name AS category
-            FROM "._DB_PREFIX_."product p
-            LEFT JOIN "._DB_PREFIX_."product_lang pl ON p.id_product = pl.id_product AND pl.id_lang = $langId
-            LEFT JOIN "._DB_PREFIX_."image i ON i.id_product = p.id_product AND i.cover = 1
-            LEFT JOIN "._DB_PREFIX_."category_product cp ON cp.id_product = p.id_product
-            LEFT JOIN "._DB_PREFIX_."category_lang cl ON cl.id_category = cp.id_category AND cl.id_lang = $langId
-            ORDER BY p.id_product ASC
-            LIMIT $limit OFFSET $offset
-        ";
-
-            $products = Db::getInstance()->executeS($sql);
-
-            if (empty($products)) {
-                break;
-            }
-
-            $formatted = array_map(function ($product) use ($currency) {
-                $imageUrl = null;
-
-                if (!empty($product['id_image'])) {
-                    $imageUrl = Context::getContext()->link->getImageLink(
-                        Tools::str2url($product['name']),
-                        $product['id_product'] . '-' . $product['id_image'],
-                        'large_default'
-                    );
-                }
-
-                return [
-                    'remote_productId' => (string)$product['id_product'],
-                    'title' => $product['name'],
-                    'description' => strip_tags($product['description_short']),
-                    'price' => $product['price'],
-                    'quantity' => (int)$product['total_quantity'],
-                    'currency' => $currency,
-                    'status' => $product['active'] ? 'active' : 'draft',
-                    'image' => $imageUrl,
-                    'updated_at' => $product['date_upd'],
-                    'created_at' => $product['date_add'],
-                    'category' => $product['category'] ?? null,
-                ];
-            }, $products);
-
-            $lastResult = $sender->export(['products' => $formatted]);
-            $totalExported += count($formatted);
-            $offset += $limit;
-        }
-
-        return [
-            'success' => $lastResult['success'] ?? false,
-            'message' => $lastResult['message'] ?? 'Product sync completed',
-            'total' => $totalExported,
-        ];
-    }
-
-    private function syncOrders()
-    {
-        $limit = 100;
-        $offset = 0;
-        $totalExported = 0;
-        $lastResult = ['success' => true, 'message' => 'No orders to export'];
-
-        $langId = (int)Context::getContext()->language->id;
-        $sender = new SenderExport(Configuration::get('SPM_API_KEY'));
-
-        $currencies = Currency::getCurrencies(false);
-        $currencyMap = [];
-        foreach ($currencies as $cur) {
-            $currencyMap[$cur['id_currency']] = $cur['iso_code'];
-        }
-
-        while (true) {
-            $sql = "
-            SELECT 
-                o.id_order,
-                o.reference,
-                o.total_paid,
-                o.date_add,
-                o.date_upd,
-                o.id_currency,
-                o.current_state,
-                osl.name AS order_status,
-                c.email,
-                c.firstname,
-                c.lastname,
-                a.phone
-            FROM "._DB_PREFIX_."orders o
-            LEFT JOIN "._DB_PREFIX_."customer c ON c.id_customer = o.id_customer
-            LEFT JOIN "._DB_PREFIX_."address a ON a.id_address = o.id_address_delivery
-            LEFT JOIN "._DB_PREFIX_."order_state_lang osl 
-                ON osl.id_order_state = o.current_state AND osl.id_lang = $langId
-            ORDER BY o.id_order ASC
-            LIMIT $limit OFFSET $offset
-        ";
-
-            $orders = Db::getInstance()->executeS($sql);
-
-            if (empty($orders)) {
-                break;
-            }
-
-            $formatted = array_map(function ($order) use ($currencyMap) {
-                $products = Db::getInstance()->executeS("
-                SELECT
-                    od.product_name,
-                    od.product_quantity,
-                    od.product_price
-                FROM "._DB_PREFIX_."order_detail od
-                WHERE od.id_order = ".(int)$order['id_order']
-                );
-
-                return [
-                    'remoteId' => $order['id_order'],
-                    'orderId' => $order['reference'],
-                    'price' => $order['total_paid'],
-                    'currency' => $currencyMap[(int)$order['id_currency']] ?? null,
-                    'created_at' => $order['date_add'],
-                    'updated_at' => $order['date_upd'],
-                    'email' => $order['email'],
-                    'firstname' => $order['firstname'],
-                    'lastname' => $order['lastname'],
-                    'phone' => $order['phone'],
-                    'status' => self::slugifyOrderStatus($order['order_status']),
-                    'products' => array_map(function ($p) {
-                        return [
-                            'name' => $p['product_name'],
-                            'quantity' => $p['product_quantity'],
-                            'price' => $p['product_price'],
-                        ];
-                    }, $products),
-                ];
-            }, $orders);
-
-            $lastResult = $sender->export(['orders' => $formatted]);
-            $totalExported += count($formatted);
-            $offset += $limit;
-        }
-
-        return [
-            'success' => $lastResult['success'] ?? false,
-            'message' => $lastResult['message'] ?? 'Order sync completed',
-            'total' => $totalExported,
-        ];
-    }
-
-    private static function slugifyOrderStatus($name)
-    {
-        return strtolower(trim(str_replace([' ', '-'], '_', $name)));
+        $export = new SenderShopExport(new SenderExport(Configuration::get('SPM_API_KEY')));
+        return $export->run();
     }
 
     /**

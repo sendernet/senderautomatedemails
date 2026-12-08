@@ -8,14 +8,9 @@
  * @license https://opensource.org/licenses/osl-3.0.php Open Software License v. 3.0 (OSL-3.0)
  * Sender.net
  *}
-<script>
-    var cartsAjaxurl = "{$cartsAjaxurl|escape:'htmlall':'UTF-8'}";
-    var formsAjaxurl = "{$formsAjaxurl|escape:'htmlall':'UTF-8'}";
-    var listsAjaxurl = "{$listsAjaxurl|escape:'htmlall':'UTF-8'}";
-    var dataAjaxurl = "{$dataAjaxurl|escape:'htmlall':'UTF-8'}";
-    var syncListAjaxUrl = "{$syncListAjaxUrl|escape:'htmlall':'UTF-8'}";
-</script>
-<div class="sender-prestashop-card">
+<div class="sender-prestashop-card" data-settings-url="{$settingsUrl|escape:'htmlall':'UTF-8'}"
+     data-settings-token="{$senderToken|escape:'htmlall':'UTF-8'}">
+    <div id="sender-settings-error" role="alert" class="alert alert-danger" style="display:none"></div>
     <div class="sender-prestashop-header">
         <div class="spm-text-left">
             <img src="{$imageUrl|escape:'htmlall':'UTF-8'}" alt="Sender Logo">
@@ -60,7 +55,7 @@
                         </a>
                     </li>
                     <li class="tab-link" data-tab="spm-export-customers">
-                        <a href="#!spm-export-customers"">
+                        <a href="#!spm-export-customers">
                         <i class="zmdi zmdi-import-export"></i>
                         {l s='Export store data to Sender.net' mod='senderautomatedemails'}
                         </a>
@@ -108,22 +103,8 @@
                                     </td>
                                 </tr>
                             {/if}
-                            <tr>
-                                <td>
-                                    {l s='Api key:' mod='senderautomatedemails'}
-                                </td>
-                                <td>
-                                    <span>
-                                        <strong>{$apiKey|escape:'htmlall':'UTF-8'}</strong>
-                                    </span>
-                                </td>
-                            </tr>
                         </table>
-                        {if $integration_status}
-                        <a href="{$disconnectUrl|escape:'htmlall':'UTF-8'}" class="btn btn-lg btn-sender">
-                            {l s='Disconnect' mod='senderautomatedemails'}
-                        </a>
-                        {else}
+                        {if !$integration_status}
                             <span style="color:#ff0000;">{l s='INACTIVE' mod='senderautomatedemails'}</span>
                             <!-- Show reconnect form when INACTIVE -->
                             <div class="row">
@@ -132,6 +113,7 @@
                                           method="post" style="margin-bottom: 20px;">
                                         <div class="form-group">
                                             <label for="apiKey">{l s='API access token:' mod='senderautomatedemails'}</label>
+                                            <input type="hidden" name="senderToken" value="{$senderToken|escape:'htmlall':'UTF-8'}">
                                             <input type="hidden" name="sender_reconnect" value="true">
                                             <input type="text" id="apiKey" name="apiKey"
                                                    placeholder="{l s='Paste here the new API token to reconnect' mod='senderautomatedemails'}"
@@ -140,18 +122,15 @@
                                         <input type="submit" value="{l s='Reconnect' mod='senderautomatedemails'}"
                                                name="actionApiKey" class="btn btn-lg btn-sender" style="color: #fff;">
                                     </form>
-                                    <div class="row" style="margin-top: 20px;">
-                                        <div class="col-xs-12">
-                                            <p>{l s='To disconnect the sender store, click the button below:' mod='senderautomatedemails'}</p>
-                                            <a href="{$disconnectUrl|escape:'htmlall':'UTF-8'}"
-                                               class="btn btn-lg btn-sender">
-                                                {l s='Disconnect' mod='senderautomatedemails'}
-                                            </a>
-                                        </div>
-                                    </div>
                                 </div>
                             </div>
                         {/if}
+                        <form method="post" action="{$settingsUrl|escape:'htmlall':'UTF-8'}">
+                            <input type="hidden" name="senderToken" value="{$senderToken|escape:'htmlall':'UTF-8'}">
+                            <button type="submit" name="senderDisconnect" class="btn btn-lg btn-sender">
+                                {l s='Disconnect' mod='senderautomatedemails'}
+                            </button>
+                        </form>
                     </div>
                 </div>
             </div>

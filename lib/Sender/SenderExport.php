@@ -15,26 +15,10 @@ class SenderExport extends SenderApiClient
         $storeId = Configuration::get('SPM_SENDERAPP_STORE_ID');
         $endPoint = "stores/".$storeId."/import_shop_data";
 
-        if (!$response = $this->makeExportCurlRequest($endPoint, $shopData)) {
-            return [
-                'success' => false,
-                'message' => 'Unable to export shop data',
-            ];
+        $formedData = json_encode($shopData);
+        if ($formedData === false) {
+            return ['success' => false, 'message' => 'Could not encode the export batch.', 'may_have_arrived' => false];
         }
-
-        $now = date("Y-m-d H:i:s");
-        Configuration::updateValue('SPM_SENDERAPP_SYNC_LIST_DATE', $now);
-
-        $response = json_decode($response, true);
-        $response['time'] = $now;
-
-        return $response;
-    }
-
-    private function makeExportCurlRequest($endpoint, $data)
-    {
-        #Forming data for curl request
-        $formedData = json_encode($data);
 
         #Init curl
         $ch = curl_init();
@@ -44,18 +28,28 @@ class SenderExport extends SenderApiClient
             'Content-type: Application/json'
         ));
 
-        curl_setopt($ch, CURLOPT_URL, $this->senderBaseUrl . $endpoint);
+        curl_setopt($ch, CURLOPT_URL, $this->senderBaseUrl . $endPoint);
         curl_setopt($ch, CURLOPT_POST, 1);
         curl_setopt($ch, CURLOPT_POSTFIELDS, $formedData);
 
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 30);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
 
         $server_output = curl_exec($ch);
         $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
 
+        $timedOut = curl_errno($ch) === CURLE_OPERATION_TIMEDOUT;
         curl_close($ch);
 
-        return $status === 200 ? $server_output : false;
+        if ($timedOut) {
+            return ['success' => false, 'message' => 'Sender did not confirm the batch before the request timed out.', 'may_have_arrived' => true];
+        }
+        $response = $status === 200 && is_string($server_output) ? json_decode($server_output, true) : null;
+        if (!isset($response['success']) || $response['success'] !== true) {
+            return ['success' => false, 'message' => 'Sender did not confirm the export batch.', 'may_have_arrived' => !($status >= 400 && $status < 500)];
+        }
+        return $response;
     }
 
 }

@@ -83,30 +83,32 @@ class SenderApiClient
      */
     public function checkApiKey()
     {
+        return $this->getApiKeyValidationStatus() === 200;
+    }
+
+    public function getApiKeyValidationStatus()
+    {
+        $ch = $this->interactiveRequest();
         try {
-            #Init curl
-            $ch = curl_init();
-            curl_setopt($ch, CURLOPT_HTTPHEADER, array(
+            curl_setopt($ch, CURLOPT_HTTPHEADER, [
                 'Authorization: ' . $this->prefixAuth . $this->apiKey,
-                'Accept: Application/json',
-                'Content-type: Application/json'
-            ));
-
+                'Accept: application/json',
+            ]);
             curl_setopt($ch, CURLOPT_URL, $this->generateAuthUrl());
-            curl_setopt($ch, CURLOPT_HTTPGET, 1);
+            curl_setopt($ch, CURLOPT_HTTPGET, true);
             curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-            curl_exec($ch);
-
-            $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            return curl_exec($ch) === false ? 0 : (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        } finally {
             curl_close($ch);
-
-            if($status === 200){
-                return true;
-            }
-        }catch (Exception $e) {
-            $this->logDebug($e->getMessage());
-            return false;
         }
+    }
+
+    private function interactiveRequest()
+    {
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 2);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 5);
+        return $ch;
     }
 
     /**
@@ -124,7 +126,7 @@ class SenderApiClient
      * @param $endpoint
      * @return false|mixed
      */
-    private function makeApiRequest($requestConfig, $data)
+    private function makeApiRequest($requestConfig, $data, $acceptedStatuses = [200])
     {
         #Forming data for curl request
         $formedData = [];
@@ -139,7 +141,7 @@ class SenderApiClient
         }
 
         #Init curl
-        $ch = curl_init();
+        $ch = $this->interactiveRequest();
         curl_setopt($ch, CURLOPT_HTTPHEADER, array(
             'Authorization: ' . $this->prefixAuth . $this->apiKey,
             'Accept: application/json',
@@ -179,7 +181,11 @@ class SenderApiClient
         $server_output = curl_exec($ch);
         $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
 
-        if ($status === 200) {
+        if ($server_output === false) {
+            curl_close($ch);
+            return false;
+        }
+        if (in_array($status, $acceptedStatuses, true)) {
             curl_close($ch);
             return json_decode($server_output);
         } else {
@@ -202,16 +208,12 @@ class SenderApiClient
             'stats' => true,
         ];
 
-        if (is_null($params['newsletter'])){
-            $params['newsletter'] = false;
-        }
-
         if (empty($params['newsletter'])){
             $params['newsletter'] = 0;
         }
 
         $data = $params;
-        return $this->makeApiRequest($requestConfig, $data);
+        return $this->makeApiRequest($requestConfig, $data, [200, 201]);
     }
 
     public function trackCart($params)
@@ -265,6 +267,9 @@ class SenderApiClient
      */
     public function cartGet($cartHash)
     {
+        if ((!is_string($cartHash) && !is_int($cartHash)) || !preg_match('/^[1-9][0-9]{0,9}$/D', (string) $cartHash)) {
+            return false;
+        }
         $requestConfig = [
             'http' => "get",
             'method' => "carts/$cartHash",
