@@ -701,8 +701,10 @@ class SenderAutomatedEmails extends Module
             $now = time();
             $this->context->cookie->__set('sender-visitor-fingerprint', $fingerprint);
             $this->context->cookie->__set('sender-added-visitor', $now);
+            // Sender's /visitor no longer returns an id it finds by email, so the visit passes the one we got here
             $this->context->cookie->__set('visitorData', json_encode([
                 'email' => $customer->email,
+                'subscriber_id' => (string) $subscriberId,
                 'resource_key' => $visitorRegistration['resource_key'],
                 'visitor_added_time' => $now,
             ]));
